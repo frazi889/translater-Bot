@@ -6,40 +6,54 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import requests
 from deep_translator import GoogleTranslator
-from telegram import Update
+from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     CommandHandler,
     ContextTypes,
+    ConversationHandler,
     MessageHandler,
     filters,
 )
 
+# =========================
+# ENV
+# =========================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 PORT = int(os.getenv("PORT", "10000"))
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN missing")
 
+# =========================
+# LOGGING
+# =========================
 logging.basicConfig(
     format="%(asctime)s | %(name)s | %(levelname)s | %(message)s",
     level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
 
+# =========================
+# API
+# =========================
 DICT_API_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{}"
 
+# =========================
+# STATES
+# =========================
+MENU, DICTIONARY_MODE, TO_MYANMAR_MODE, TO_ENGLISH_MODE = range(4)
 
-# ----------------------------
-# Health server for Render Web Service
-# ----------------------------
+# =========================
+# HEALTH SERVER FOR RENDER
+# =========================
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-type", "text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(b"Dictionary Translate Bot is running")
+        self.wfile.write(b"Translate Bot is running")
 
     def log_message(self, format, *args):
         return
@@ -51,10 +65,39 @@ def run_health_server() -> None:
     server.serve_forever()
 
 
-# ----------------------------
-# Helpers
-# ----------------------------
-def safe_translate(text: str, source: str = "auto", target: str = "en") -> str:
+# =========================
+# KEYBOARDS
+# =========================
+def main_keyboard() -> ReplyKeyboardMarkup:
+    keyboard = [
+        ["🌍 To Myanmar", "🇲🇲 To English"],
+        ["📘 Dictionary", "ℹ️ Help"],
+        ["❌ Cancel"],
+    ]
+    return ReplyKeyboardMarkup(
+        keyboard,
+        resize_keyboard=True,
+        one_time_keyboard=False,
+        input_field_placeholder="Choose an option...",
+    )
+
+
+def back_keyboard() -> ReplyKeyboardMarkup:
+    keyboard = [
+        ["⬅️ Back"],
+    ]
+    return ReplyKeyboardMarkup(
+        keyboard,
+        resize_keyboard=True,
+        one_time_keyboard=False,
+        input_field_placeholder="Send your text...",
+    )
+
+
+# =========================
+# HELPERS
+# =========================
+def safe_translate(text: str, source: str = "auto", target: str = "my") -> str:
     return GoogleTranslator(source=source, target=target).translate(text)
 
 
@@ -75,8 +118,8 @@ def fetch_dictionary(word: str) -> dict | None:
 def format_dictionary_result(data: dict) -> str:
     word = data.get("word", "Unknown")
     phonetic = data.get("phonetic", "")
-
     meanings = data.get("meanings", [])
+
     lines = [f"📘 <b>Word:</b> {escape(word)}"]
 
     if phonetic:
@@ -111,169 +154,274 @@ def format_dictionary_result(data: dict) -> str:
     return "\n".join(lines)
 
 
-def usage_text() -> str:
+def build_welcome_text() -> str:
     return (
-        "📚 <b>Dictionary + Translate Bot</b>\n\n"
-        "အသုံးပြုလို့ရတဲ့ commands:\n"
-        "• /define apple\n"
-        "• /translate hello how are you\n"
-        "• /en hello\n"
-        "• /mm မင်္ဂလာပါ\n\n"
-        "💡 Plain text ပို့လည်း auto translate လုပ်ပေးမယ်။"
+        "👋 <b>Welcome to Translate Bot!</b>\n\n"
+        "🌍 ဒီ bot က ဘာသာစကားစုံကို မြန်မာလိုပြန်ပေးနိုင်တယ်\n"
+        "🇲🇲 မြန်မာစာကိုလည်း English လိုပြန်ပေးနိုင်တယ်\n"
+        "📘 English word meaning လည်းကြည့်နိုင်တယ်\n\n"
+        "အောက်က menu buttons တွေကိုနှိပ်ပြီး အသုံးပြုပါ။"
     )
 
 
-# ----------------------------
-# Commands
-# ----------------------------
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    text = (
-        "👋 Hello! ကြိုဆိုပါတယ်\n\n"
-        "📚 ဒီ bot က Dictionary + Translate bot ပါ\n\n"
-        "✅ English word meaning ကြည့်နိုင်တယ်\n"
-        "✅ English ↔ Myanmar translate လုပ်နိုင်တယ်\n"
-        "✅ Plain text ပို့ရုံနဲ့ auto translate လုပ်ပေးတယ်\n\n"
-        "⚙️ Commands\n"
-        "/define word\n"
-        "/translate text\n"
-        "/en text\n"
-        "/mm text\n"
-        "/help\n\n"
-        "🚀 Example:\n"
-        "/define success\n"
-        "/translate good morning\n"
-        "/mm မင်္ဂလာပါ"
+def build_help_text() -> str:
+    return (
+        "ℹ️ <b>Help</b>\n\n"
+        "ဒီ bot မှာ အသုံးပြုလို့ရတာတွေ:\n\n"
+        "🌍 <b>To Myanmar</b>\n"
+        "• English, Russian, Thai, Chinese စတဲ့ ဘာသာစကားတွေကို မြန်မာလိုပြန်မယ်\n\n"
+        "🇲🇲 <b>To English</b>\n"
+        "• မြန်မာစာကို English လိုပြန်မယ်\n\n"
+        "📘 <b>Dictionary</b>\n"
+        "• English word meaning, phonetic, example ကြည့်မယ်\n\n"
+        "⬅️ <b>Back</b>\n"
+        "• Main menu ကိုပြန်သွားမယ်\n\n"
+        "❌ <b>Cancel</b>\n"
+        "• Bot session ကိုပိတ်မယ်"
     )
-    await update.effective_message.reply_text(text)
 
 
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+# =========================
+# COMMON NAVIGATION
+# =========================
+async def go_main_menu(update: Update, message_text: str = "🏠 Main Menu ကိုပြန်ရောက်ပါပြီ။") -> int:
     await update.effective_message.reply_text(
-        usage_text(),
-        parse_mode=ParseMode.HTML,
+        message_text,
+        reply_markup=main_keyboard(),
     )
+    return MENU
 
 
-async def define_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not context.args:
-        await update.effective_message.reply_text("အသုံးပြုနည်း: /define apple")
-        return
+def is_back(text: str) -> bool:
+    return text.strip() == "⬅️ Back"
 
-    word = " ".join(context.args).strip().lower()
-    data = fetch_dictionary(word)
 
-    if not data:
-        await update.effective_message.reply_text(
-            f"❌ '{word}' အတွက် meaning မတွေ့ပါ။"
-        )
-        return
+def is_cancel(text: str) -> bool:
+    return text.strip() == "❌ Cancel"
 
-    text = format_dictionary_result(data)
+
+# =========================
+# START / HELP / CANCEL
+# =========================
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     await update.effective_message.reply_text(
-        text,
+        build_welcome_text(),
         parse_mode=ParseMode.HTML,
-        disable_web_page_preview=True,
+        reply_markup=main_keyboard(),
     )
+    return MENU
 
 
-async def translate_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not context.args:
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await update.effective_message.reply_text(
+        build_help_text(),
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_keyboard(),
+    )
+    return MENU
+
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await update.effective_message.reply_text(
+        "❌ Process cancelled.\n\n/start နဲ့ပြန်စနိုင်ပါတယ်။",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    return ConversationHandler.END
+
+
+# =========================
+# MENU HANDLER
+# =========================
+async def menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.effective_message.text or "").strip()
+
+    if text == "🌍 To Myanmar":
         await update.effective_message.reply_text(
-            "အသုံးပြုနည်း: /translate hello world"
+            "🌍 ဘာသာစကားမရွေး စာပို့ပါ။\nမြန်မာလိုပြန်ပေးမယ်။",
+            reply_markup=back_keyboard(),
         )
-        return
+        return TO_MYANMAR_MODE
 
-    text = " ".join(context.args).strip()
+    if text == "🇲🇲 To English":
+        await update.effective_message.reply_text(
+            "🇲🇲 မြန်မာစာကိုပို့ပါ။\nEnglish လိုပြန်ပေးမယ်။",
+            reply_markup=back_keyboard(),
+        )
+        return TO_ENGLISH_MODE
+
+    if text == "📘 Dictionary":
+        await update.effective_message.reply_text(
+            "📘 English word ပို့ပါ。\nဥပမာ: success",
+            reply_markup=back_keyboard(),
+        )
+        return DICTIONARY_MODE
+
+    if text == "ℹ️ Help":
+        await update.effective_message.reply_text(
+            build_help_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=main_keyboard(),
+        )
+        return MENU
+
+    if is_cancel(text):
+        return await cancel(update, context)
+
+    await update.effective_message.reply_text(
+        "အောက်က buttons တွေထဲက တစ်ခုရွေးပါ။",
+        reply_markup=main_keyboard(),
+    )
+    return MENU
+
+
+# =========================
+# TO MYANMAR
+# =========================
+async def translate_to_myanmar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.effective_message.text or "").strip()
+
+    if is_back(text):
+        return await go_main_menu(update)
+
+    if is_cancel(text):
+        return await cancel(update, context)
+
+    if not text:
+        await update.effective_message.reply_text(
+            "စာပို့ပါ။",
+            reply_markup=back_keyboard(),
+        )
+        return TO_MYANMAR_MODE
 
     try:
         translated = safe_translate(text, source="auto", target="my")
         await update.effective_message.reply_text(
-            f"🌐 Original:\n{text}\n\n🇲🇲 Translation:\n{translated}"
+            f"🌍 <b>Original:</b>\n{text}\n\n🇲🇲 <b>Myanmar:</b>\n{translated}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=back_keyboard(),
         )
     except Exception as exc:
-        logger.warning("Translate failed: %s", exc)
-        await update.effective_message.reply_text("❌ Translate မလုပ်နိုင်သေးပါ။ နောက်တစ်ခါပြန်စမ်းပါ။")
-
-
-async def en_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not context.args:
-        await update.effective_message.reply_text("အသုံးပြုနည်း: /en hello")
-        return
-
-    text = " ".join(context.args).strip()
-
-    try:
-        translated = safe_translate(text, source="en", target="my")
+        logger.warning("AUTO->MY failed: %s", exc)
         await update.effective_message.reply_text(
-            f"🇬🇧 English:\n{text}\n\n🇲🇲 Myanmar:\n{translated}"
+            "❌ Translate မလုပ်နိုင်သေးပါ။ နောက်တစ်ခါပြန်စမ်းပါ။",
+            reply_markup=back_keyboard(),
         )
-    except Exception as exc:
-        logger.warning("EN->MY failed: %s", exc)
-        await update.effective_message.reply_text("❌ Translate မလုပ်နိုင်သေးပါ။")
+
+    return TO_MYANMAR_MODE
 
 
-async def mm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not context.args:
-        await update.effective_message.reply_text("အသုံးပြုနည်း: /mm မင်္ဂလာပါ")
-        return
+# =========================
+# TO ENGLISH
+# =========================
+async def translate_to_english(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.effective_message.text or "").strip()
 
-    text = " ".join(context.args).strip()
+    if is_back(text):
+        return await go_main_menu(update)
+
+    if is_cancel(text):
+        return await cancel(update, context)
+
+    if not text:
+        await update.effective_message.reply_text(
+            "စာပို့ပါ။",
+            reply_markup=back_keyboard(),
+        )
+        return TO_ENGLISH_MODE
 
     try:
         translated = safe_translate(text, source="my", target="en")
         await update.effective_message.reply_text(
-            f"🇲🇲 Myanmar:\n{text}\n\n🇬🇧 English:\n{translated}"
+            f"🇲🇲 <b>Myanmar:</b>\n{text}\n\n🇬🇧 <b>English:</b>\n{translated}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=back_keyboard(),
         )
     except Exception as exc:
         logger.warning("MY->EN failed: %s", exc)
-        await update.effective_message.reply_text("❌ Translate မလုပ်နိုင်သေးပါ။")
-
-
-# ----------------------------
-# Auto translate plain text
-# ----------------------------
-async def auto_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message = update.effective_message
-    if not message or not message.text:
-        return
-
-    text = message.text.strip()
-    if not text:
-        return
-
-    if len(text) > 500:
-        await message.reply_text("❌ စာအရမ်းရှည်နေပါတယ်။ Command နဲ့ပိုတိုတိုပို့ပါ။")
-        return
-
-    try:
-        translated = safe_translate(text, source="auto", target="en")
-        await message.reply_text(
-            f"🔄 Auto Translate\n\n📝 Original:\n{text}\n\n🇬🇧 English:\n{translated}"
+        await update.effective_message.reply_text(
+            "❌ Translate မလုပ်နိုင်သေးပါ။ နောက်တစ်ခါပြန်စမ်းပါ။",
+            reply_markup=back_keyboard(),
         )
-    except Exception as exc:
-        logger.warning("Auto translate failed: %s", exc)
-        await message.reply_text("❌ Auto translate မလုပ်နိုင်သေးပါ။")
+
+    return TO_ENGLISH_MODE
 
 
+# =========================
+# DICTIONARY
+# =========================
+async def dictionary_lookup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.effective_message.text or "").strip()
+
+    if is_back(text):
+        return await go_main_menu(update)
+
+    if is_cancel(text):
+        return await cancel(update, context)
+
+    if not text:
+        await update.effective_message.reply_text(
+            "English word ပို့ပါ။",
+            reply_markup=back_keyboard(),
+        )
+        return DICTIONARY_MODE
+
+    data = fetch_dictionary(text.lower())
+
+    if not data:
+        await update.effective_message.reply_text(
+            f"❌ '{text}' အတွက် meaning မတွေ့ပါ။",
+            reply_markup=back_keyboard(),
+        )
+        return DICTIONARY_MODE
+
+    result = format_dictionary_result(data)
+    await update.effective_message.reply_text(
+        result,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+        reply_markup=back_keyboard(),
+    )
+    return DICTIONARY_MODE
+
+
+# =========================
+# MAIN
+# =========================
 def main() -> None:
     threading.Thread(target=run_health_server, daemon=True).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CommandHandler("define", define_command))
-    app.add_handler(CommandHandler("translate", translate_command))
-    app.add_handler(CommandHandler("en", en_command))
-    app.add_handler(CommandHandler("mm", mm_command))
-    app.add_handler(
-        MessageHandler(
-            filters.TEXT & ~filters.COMMAND,
-            auto_translate,
-        )
+    conv_handler = ConversationHandler(
+        entry_points=[
+            CommandHandler("start", start),
+        ],
+        states={
+            MENU: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, menu_handler),
+            ],
+            DICTIONARY_MODE: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, dictionary_lookup),
+            ],
+            TO_MYANMAR_MODE: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, translate_to_myanmar),
+            ],
+            TO_ENGLISH_MODE: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, translate_to_english),
+            ],
+        },
+        fallbacks=[
+            CommandHandler("help", help_command),
+            CommandHandler("cancel", cancel),
+        ],
+        allow_reentry=True,
     )
 
-    logger.info("Starting Dictionary + Translate Bot with polling...")
+    app.add_handler(conv_handler)
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("cancel", cancel))
+
+    logger.info("Starting Translate Bot with polling...")
     app.run_polling(
         allowed_updates=["message"],
         drop_pending_updates=True,
